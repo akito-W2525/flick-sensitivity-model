@@ -5,6 +5,8 @@ FPS ゲーム VALORANT のマウス感度は何で決めるべきかを，人間
 
 自分の設定である振り向き 25.51 cm/180° は，相手の多くが正面から 60 度以内に現れる撃ち合いでは，モデルが示す最適な値とほぼ一致した．
 
+自分の振り向きとマウスパッドの幅を入れて試せる Web ページを `docs/index.html` に用意した．GitHub Pages で公開すると https://akito-w2525.github.io/flick-sensitivity-model/ で開ける．
+
 ## 背景と問い
 
 FPS では，マウスを何 cm 動かすと視点が 180 度回転するかを表す「振り向き」で感度を比べることが多い．
@@ -104,6 +106,7 @@ model.py         モデルの計算
 experiments.py   数値実験と図の作成
 recommend.py     自分の設定から最適な振り向きを求めるツール
 figures/         README の図
+docs/index.html  ブラウザで試せる Web ページ
 docs/report.pdf  詳しい報告書
 ```
 

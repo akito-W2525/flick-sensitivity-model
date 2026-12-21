@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>フリックに最適な感度を求める</title>
+<style>
+  :root {
+    --bg: #fafafa; --fg: #1d1d1f; --muted: #6b6b70; --line: #d9d9de;
+    --card: #ffffff; --accent: #2f6fd6; --mine: #d6452f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #15161a; --fg: #ececf1; --muted: #9a9aa3; --line: #34353c; --card: #1d1e23; --accent: #6aa0ff; --mine: #ff7a63; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+         font-family: "Hiragino Sans", "Noto Sans JP", system-ui, sans-serif; line-height: 1.7; }
+  main { max-width: 760px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 1.6rem; margin: 0 0 4px; }
+  h2 { font-size: 1.15rem; margin: 40px 0 8px; }
+  .lead { color: var(--muted); margin: 0 0 24px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 20px; }
+  .inputs { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 16px; }
+  label { display: block; font-size: 0.85rem; color: var(--muted); }
+  input { width: 100%; margin-top: 4px; padding: 8px 10px; font-size: 1rem; border: 1px solid var(--line);
+          border-radius: 6px; background: var(--bg); color: var(--fg); }
+  .results { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 16px; margin-top: 20px; }
+  .num { font-size: 1.5rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .unit { font-size: 0.85rem; color: var(--muted); }
+  .msg { margin-top: 16px; }
+  svg { width: 100%; height: auto; display: block; margin-top: 16px; }
+  svg text { fill: var(--muted); font-size: 11px; }
+  .axis { stroke: var(--line); }
+  .curve { fill: none; stroke: var(--accent); stroke-width: 2; }
+  .mine { stroke: var(--mine); stroke-dasharray: 4 3; }
+  .best { fill: var(--accent); }
+  p, li { color: var(--fg); }
+  a { color: var(--accent); }
+  .small { font-size: 0.85rem; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>フリックに最適な感度を求める</h1>
+  <p class="lead">マウスの振り向きとマウスパッドの幅から，照準を素早く相手に合わせるフリックにかかる時間が最も短くなる感度を計算する．</p>
+
+  <div class="card">
+    <div class="inputs">
+      <label>今の振り向き [cm/180°]<input id="cm" type="number" step="0.01" min="1" value="25.51"></label>
+      <label>マウスパッドの横幅 [cm]<input id="pad" type="number" step="0.5" min="10" value="34"></label>
+      <label>マウスの横幅 [cm]<input id="mouse" type="number" step="0.05" min="1" value="6.35"></label>
+      <label>相手が現れる角度の広がり [度]<input id="spread" type="number" step="5" min="5" max="90" value="30"></label>
+    </div>
+    <div class="results">
+      <div><div class="unit">最適な振り向き</div><div class="num" id="best">-</div><div class="unit">cm/180°</div></div>
+      <div><div class="unit">置き直さずに振り向ける角度</div><div class="num" id="nolift">-</div><div class="unit">度まで</div></div>
+      <div><div class="unit">最適な振り向きとの時間の差</div><div class="num" id="diff">-</div><div class="unit">秒</div></div>
+    </div>
+    <p class="msg" id="msg"></p>
+    <svg id="chart" viewBox="0 0 640 300" role="img" aria-label="振り向きと平均の時間のグラフ"></svg>
+    <p class="small">青の線は振り向きごとの平均の時間，赤の点線は今の振り向き，青の点は最適な振り向きを表す．</p>
+  </div>
+
+  <h2>このページの計算</h2>
+  <p>感度を下げるほど手の震えの影響が小さくなり狙いは正確になるが，大きく振り向くとマウスパッドの端に達してマウスを置き直す必要が生じる．
+  このトレードオフを，Fitts の法則，速く動かすほど大きくなる手のぶれ，通り過ぎや届かないときの修正，マウスの置き直し，相手が現れる角度の出やすさを組み合わせたモデルで計算している．</p>
+  <p>相手が現れる角度の広がりは，相手がどれだけ正面付近に集まるかを表す．30 度なら相手の約 96% が照準の向きから 60 度以内に現れる．
+  敵の出る位置を予測して照準を置いておく戦い方ほど，この値は小さくなる．</p>
+  <p class="small">時間の値は一般的なマウス操作の速さをもとにしているため，実際の撃ち合いより長い．結果は振り向きどうしの比較として見てほしい．
+  モデルの詳細，検証，限界は <a href="https://github.com/akito-W2525/flick-sensitivity-model">GitHub のリポジトリ</a> と <a href="report.pdf">報告書</a> にまとめている．</p>
+</main>
+
+<script>
+// モデルの定数
+const TP = 4.0, TAU = 0.15, T_REV = 0.1, TREMOR = 0.01, DPI = 1600, T_LIFT = 0.3, W = 1.0;
+const ANGLES = [];
+for (let a = 5; a <= 180; a += 5) ANGLES.push(a);
+
+// 誤差関数の近似：Abramowitz and Stegun 7.1.26
+function erf(x) {
+  const s = Math.sign(x); x = Math.abs(x);
+  const t = 1 / (1 + 0.3275911 * x);
+  const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x);
+  return s * y;
+}
+const Phi = z => 0.5 * (1 + erf(z / Math.SQRT2));
+
+const fittsTime = A => Math.log2(A / W + 1) / TP;
+// 手のぶれの分散の厳密な値
+const moveVar = (A, T, c) => 10 * c * A * A / (7 * T);
+const C_NOISE = (W / 4.133) ** 2 / moveVar(60, fittsTime(60), 1);
+
+function lifts(hand, pad, mouse) {
+  const half = (pad - mouse) / 2;
+  if (hand <= half) return 0;
+  return Math.ceil(hand / half) - 1;
+}
+
+function landing(A, G) {
+  const T = fittsTime(A);
+  const v = moveVar(A, T, C_NOISE) + (G * TREMOR) ** 2 + (G * 2.54 / DPI) ** 2 / 12;
+  const sigma = Math.sqrt(v);
+  const pu = Phi(-W / 2 / sigma);
+  const po = 1 - Phi(W / 2 / sigma);
+  return { T, pu, ph: 1 - pu - po, po, sigma };
+}
+
+function flick(cm180, A, pad, mouse) {
+  const G = 180 / cm180;
+  const n = lifts(A / G, pad, mouse);
+  const f = landing(A, G);
+  const miss = f.sigma * Math.sqrt(2 / Math.PI);
+  const corr = landing(Math.max(miss, W), G);
+  const Tc = corr.T + TAU;
+  const more = (1 - corr.ph) / corr.ph * Tc;
+  return f.T + n * T_LIFT + f.pu * (Tc + more) + f.po * (Tc + T_REV + more);
+}
+
+function meanTime(cm180, spread, pad, mouse) {
+  let gs = 0, sum = 0;
+  for (const A of ANGLES) {
+    const g = Math.exp(-A * A / (2 * spread * spread));
+    gs += g; sum += g * flick(cm180, A, pad, mouse);
+  }
+  return sum / gs;
+}
+
+function draw(xs, ys, mine, best) {
+  const svg = document.getElementById('chart');
+  const L = 56, R = 16, T = 12, B = 40, Wd = 640, Ht = 300;
+  const xmin = xs[0], xmax = xs[xs.length - 1];
+  const ymin = Math.min(...ys), ymax = Math.min(Math.max(...ys), ymin * 1.12);
+  const pad = (ymax - ymin) * 0.08 || 0.01;
+  const y0 = ymin - pad, y1 = ymax + pad;
+  const sx = x => L + (x - xmin) / (xmax - xmin) * (Wd - L - R);
+  const sy = y => T + (1 - (y - y0) / (y1 - y0)) * (Ht - T - B);
+  let s = `<defs><clipPath id="plot"><rect x="${L}" y="${T}" width="${Wd - L - R}" height="${Ht - T - B}"/></clipPath></defs>`;
+  s += `<line class="axis" x1="${L}" y1="${Ht - B}" x2="${Wd - R}" y2="${Ht - B}"/>`;
+  s += `<line class="axis" x1="${L}" y1="${T}" x2="${L}" y2="${Ht - B}"/>`;
+  for (let x = Math.ceil(xmin / 10) * 10; x <= xmax; x += 10) {
+    s += `<line class="axis" x1="${sx(x)}" y1="${Ht - B}" x2="${sx(x)}" y2="${Ht - B + 4}"/>`;
+    s += `<text x="${sx(x)}" y="${Ht - B + 18}" text-anchor="middle">${x}</text>`;
+  }
+  for (let i = 0; i <= 4; i++) {
+    const y = y0 + (y1 - y0) * i / 4;
+    s += `<text x="${L - 6}" y="${sy(y) + 4}" text-anchor="end">${y.toFixed(3)}</text>`;
+  }
+  s += `<text x="${(L + Wd - R) / 2}" y="${Ht - 6}" text-anchor="middle">振り向き [cm/180°]</text>`;
+  s += `<text x="14" y="${(T + Ht - B) / 2}" text-anchor="middle" transform="rotate(-90 14 ${(T + Ht - B) / 2})">平均の時間 [秒]</text>`;
+  s += `<polyline class="curve" clip-path="url(#plot)" points="${xs.map((x, i) => sx(x) + ',' + sy(ys[i])).join(' ')}"/>`;
+  if (mine >= xmin && mine <= xmax) {
+    s += `<line class="mine" x1="${sx(mine)}" y1="${T}" x2="${sx(mine)}" y2="${Ht - B}"/>`;
+  }
+  const bi = xs.indexOf(best);
+  s += `<circle class="best" cx="${sx(best)}" cy="${sy(ys[bi])}" r="4"/>`;
+  svg.innerHTML = s;
+}
+
+function update() {
+  const mine = parseFloat(document.getElementById('cm').value);
+  const pad = parseFloat(document.getElementById('pad').value);
+  const mouse = parseFloat(document.getElementById('mouse').value);
+  const spread = parseFloat(document.getElementById('spread').value);
+  const msg = document.getElementById('msg');
+  if (!(mine > 0 && pad > mouse && mouse > 0 && spread > 0)) {
+    msg.textContent = '値を確認してほしい．マウスパッドの横幅はマウスの横幅より大きくする必要がある．';
+    return;
+  }
+  const xs = [], ys = [];
+  const xmax = Math.max(60, Math.ceil(mine / 10) * 10);
+  for (let x = 2.5; x <= xmax + 1e-9; x += 0.5) { xs.push(x); ys.push(meanTime(x, spread, pad, mouse)); }
+  let bi = 0;
+  ys.forEach((y, i) => { if (y < ys[bi]) bi = i; });
+  const best = xs[bi];
+  const diff = meanTime(mine, spread, pad, mouse) - ys[bi];
+  const noLift = Math.min(180, 180 * (pad - mouse) / 2 / mine);
+  document.getElementById('best').textContent = best.toFixed(1);
+  document.getElementById('nolift').textContent = noLift.toFixed(1);
+  document.getElementById('diff').textContent = diff.toFixed(4);
+  msg.textContent = diff < 0.001
+    ? '今の振り向きは，最適な振り向きとほぼ同じ時間で照準を合わせられる．'
+    : (mine < best ? '振り向きをもう少し大きく，つまり感度を少し下げると速くなる．'
+                   : '振り向きをもう少し小さく，つまり感度を少し上げると速くなる．');
+  draw(xs, ys, mine, best);
+}
+
+document.querySelectorAll('input').forEach(el => el.addEventListener('input', update));
+update();
+</script>
+</body>
+</html>
